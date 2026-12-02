@@ -6,7 +6,9 @@ using Blackbird.Applications.Sdk.Common;
 using Blackbird.Applications.Sdk.Common.Actions;
 using Blackbird.Applications.Sdk.Common.Dynamic;
 using Blackbird.Applications.Sdk.Common.Exceptions;
+using Blackbird.Applications.Sdk.Common.Files;
 using Blackbird.Applications.Sdk.Common.Invocation;
+using Blackbird.Applications.Sdk.Utils.Extensions.Files;
 using Blackbird.Applications.SDK.Extensions.FileManagement.Interfaces;
 using Microsoft.AspNetCore.WebUtilities;
 using Microsoft.Net.Http.Headers;
@@ -37,19 +39,13 @@ public class ContentActions(InvocationContext invocationContext, IFileManagement
     [Action("Prepare Content", Description = "Prepare a file for translation by leveraging matching content from a lake and applying relevant variant assets.")]
     public async Task<LeverageOutput> Leverage([ActionParameter] LakeInput lake, [ActionParameter] LeverageInput input)
     {
-        using var fileStream = await fileManagementClient.DownloadAsync(input.File);
-        var (fileBytes, fileName, fileMediaType) = await ContentFileHelper.ApplyMetadataOverrides(fileStream, input.File,
-            (transformation, _) =>
-            {
-                transformation.SourceLanguage = transformation.SourceLanguage.OverrideWith(input.SourceVariant);
-                transformation.SourceSystemReference.ContentId = transformation.SourceSystemReference.ContentId.OverrideWith(input.SourceContentId);
-            });
+        var fileBytes = await DownloadFileBytes(input.File);
 
         var targetVariant = await Client.GetVariantFromCodeOrGuid(lake, input.TargetVariant) ?? throw new PluginMisconfigurationException($"The variant {input.TargetVariant} does not exist in this Lake.");
         var sourceVariant = await Client.GetVariantFromCodeOrGuid(lake, input.SourceVariant);
 
         var request = new RestRequest($"/lakes/{lake.LakeId}/leverage", Method.Post);
-        request.AddFile("file", fileBytes, fileName, fileMediaType);
+        request.AddFile("file", fileBytes, input.File.Name, input.File.ContentType);
         request.AddOverrideParameter("variant", targetVariant.DefaultCode);
         request.AddOverrideParameter("sourceVariant", sourceVariant?.DefaultCode);
         request.AddOverrideParameter("sourceExternalContentId", input.SourceContentId);
@@ -96,10 +92,8 @@ public class ContentActions(InvocationContext invocationContext, IFileManagement
 
         for (MultipartSection? section = await reader.ReadNextSectionAsync(); section is not null; section = await reader.ReadNextSectionAsync())
         {
-            // Content-Type of each section
             var sectionContentType = section.ContentType;
 
-            // Content-Disposition may contain filename for the file part
             ContentDispositionHeaderValue? cd = null;
             if (section.Headers.TryGetValue(HeaderNames.ContentDisposition, out var cdValues))
             {
@@ -108,7 +102,6 @@ public class ContentActions(InvocationContext invocationContext, IFileManagement
 
             if (sectionContentType?.StartsWith("application/json", StringComparison.OrdinalIgnoreCase) == true)
             {
-                // Metrics part
                 using var sr = new StreamReader(section.Body);
                 var json = await sr.ReadToEndAsync();
                 metrics = JsonSerializer.Deserialize<MetricsDto>(json, new JsonSerializerOptions
@@ -121,12 +114,10 @@ public class ContentActions(InvocationContext invocationContext, IFileManagement
                      || sectionContentType?.StartsWith("text/xml", StringComparison.OrdinalIgnoreCase) == true
                      || (cd?.FileName.HasValue ?? false))
             {
-                // File part (XLIFF). Buffer it to memory for your uploader.
                 xliffBuffer = new MemoryStream();
                 await section.Body.CopyToAsync(xliffBuffer);
                 xliffBuffer.Position = 0;
 
-                // Prefer filename from the part; fall back to previous logic
                 xliffFileName =
                     cd?.FileNameStar.Value ??
                     cd?.FileName.Value ??
@@ -161,24 +152,10 @@ public class ContentActions(InvocationContext invocationContext, IFileManagement
     [Action("Store Content", Description = "Store translated or monolingual content in a lake for future leveraging.")]
     public async Task<CommitOutput> Commit([ActionParameter] LakeInput lake, [ActionParameter] CommitInput input)
     {
-        using var fileStream = await fileManagementClient.DownloadAsync(input.File);
-        var (fileBytes, fileName, mediaType) = await ContentFileHelper.ApplyMetadataOverrides(fileStream, input.File,
-            (transformation, isBilingual) =>
-            {
-                if (isBilingual)
-                {
-                    transformation.TargetLanguage = transformation.TargetLanguage.OverrideWith(input.Variant);
-                    transformation.SourceLanguage = transformation.SourceLanguage.OverrideWith(input.AlignmentVariant);
-                    transformation.SourceSystemReference.ContentId = transformation.SourceSystemReference.ContentId.OverrideWith(input.SourceContentId);
-                }
-                else
-                {
-                    transformation.SourceLanguage = transformation.SourceLanguage.OverrideWith(input.Variant);
-                }
-            });
+        var fileBytes = await DownloadFileBytes(input.File);
 
         var request = new RestRequest($"/lakes/{lake.LakeId}/commit", Method.Post);
-        request.AddFile("file", fileBytes, fileName, mediaType);
+        request.AddFile("file", fileBytes, input.File.Name, input.File.ContentType);
         request.AddParameter("preview", false);
         request.AddParameter("workflow", InvocationContext.Bird?.Name);
         request.AddParameter("workflowReference", InvocationContext.Flight?.Url);
@@ -189,7 +166,7 @@ public class ContentActions(InvocationContext invocationContext, IFileManagement
         if (input.IsDraft.HasValue)
         {
             request.AddParameter("isDraft", input.IsDraft.Value);
-        }        
+        }
 
         var result = await Client.ExecuteWithErrorHandling<ContentChangeAndRulesDto>(request);
 
@@ -200,5 +177,11 @@ public class ContentActions(InvocationContext invocationContext, IFileManagement
             UnitsMetadataUpdated = result.Changes.SelectMany(x => x.Changes).Sum(y => y.MetadataUpdated.Count()),
             UnitsRemoved = result.Changes.SelectMany(x => x.Changes).Sum(y => y.Removed.Count()),
         };
+    }
+
+    private async Task<byte[]> DownloadFileBytes(FileReference file)
+    {
+        await using var fileStream = await fileManagementClient.DownloadAsync(file);
+        return await fileStream.GetByteData();
     }
 }
