@@ -39,6 +39,7 @@ public class BlacklakeClient : BlackBirdRestClient
     public BlacklakeClient(IEnumerable<AuthenticationCredentialsProvider> creds) : base(new()
     {
         BaseUrl = new Uri(creds.Get(CredsNames.BlacklakeUrl).Value),
+        MaxTimeout = 300_000
     })
     {
         this.AddDefaultHeader("X-API-KEY", creds.Get(CredsNames.BlacklakeKey).Value);
