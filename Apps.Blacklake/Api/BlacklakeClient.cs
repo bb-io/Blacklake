@@ -20,7 +20,6 @@ public class BlacklakeClient : BlackBirdRestClient
     private const int BaseBackoffSeconds = 2;
     private const int MaxBackoffSeconds = 16;
 
-    private static readonly Random Jitter = new();
     private IEnumerable<VariantDto>? Variants;
 
     private static readonly HashSet<HttpStatusCode> TransientStatusCodes =
@@ -94,7 +93,7 @@ public class BlacklakeClient : BlackBirdRestClient
             return TimeSpan.FromSeconds(seconds);
 
         var backoff = Math.Min(BaseBackoffSeconds * Math.Pow(2, retryAttempt - 1), MaxBackoffSeconds);
-        return TimeSpan.FromSeconds(backoff) + TimeSpan.FromMilliseconds(Jitter.Next(0, 500));
+        return TimeSpan.FromSeconds(backoff) + TimeSpan.FromMilliseconds(Random.Shared.Next(0, 500));
     }
 
     public async Task<IEnumerable<VariantDto>> GetLakeVariants(LakeInput lakeInput)
