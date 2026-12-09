@@ -51,11 +51,15 @@ public class PollingList(InvocationContext invocationContext) : BlacklakeInvocab
                 restRequest.AddQueryParameter("systemIds", systemId);
             }
         }
+        
+        var contentTask = Client.ExecuteWithErrorHandling<IEnumerable<MinifiedContentDto>>(restRequest);
+        var variantsTask = Client.GetLakeVariants(lake);
 
-        var response = await Client.ExecuteWithErrorHandling<IEnumerable<MinifiedContentDto>>(restRequest);
+        await Task.WhenAll(contentTask, variantsTask);
 
-        var variants = await Client.GetLakeVariants(lake);
-
+        var response = contentTask.Result;
+        var variants = variantsTask.Result;
+        
         var result = response.Select(x => new ContentOutput(x, variants.FirstOrDefault(y => y.Id == x.VariantId)?.DefaultCode, lake.LakeId)).ToList();
 
         if (filters.ContentId is not null && !result.Any(x => x.ContentId == filters.ContentId))
